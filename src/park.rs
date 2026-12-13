@@ -368,7 +368,7 @@ mod tests {
     const PID: i32 = 68237;
     const MAP_TS: u64 = 1_790_000_000;
     const NOW: u64 = 1_790_500_000;
-    const CLAUDE: &str = "/home/x/.local/bin/claude";
+    const CLAUDE: &str = "claude";
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Call {

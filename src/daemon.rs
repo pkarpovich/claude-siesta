@@ -232,7 +232,7 @@ mod tests {
     const BUSY: &str = "80000000-0000-0000-0000-000000000008";
     const NOW: u64 = 1_790_500_000;
     const DAY: u64 = 24 * 60 * 60;
-    const CLAUDE: &str = "/home/x/.local/bin/claude";
+    const CLAUDE: &str = "claude";
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Failing {

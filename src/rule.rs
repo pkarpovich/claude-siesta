@@ -165,7 +165,7 @@ mod tests {
         } = *row;
         let foreground = match foreground {
             Foreground::Claude => vec![
-                "/home/x/.local/bin/claude".to_string(),
+                "claude".to_string(),
                 "--resume".to_string(),
                 "c1".to_string(),
             ],

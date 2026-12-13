@@ -60,7 +60,7 @@ impl Session {
         let Some(program) = self.foreground.first() else {
             return false;
         };
-        program.ends_with("/claude")
+        program == "claude" || program.ends_with("/claude")
     }
 
     pub fn runs_placeholder(&self) -> bool {
@@ -259,7 +259,7 @@ mod tests {
                 flagged: false,
                 split: false,
                 foreground: vec![
-                    "/home/x/.local/bin/claude".to_string(),
+                    "claude".to_string(),
                     "--enable-auto-mode".to_string(),
                     "--resume".to_string(),
                     "c0acdbe6-d414-4622-a394-ee560f5b2646".to_string(),
@@ -385,9 +385,18 @@ mod tests {
     }
 
     #[test]
-    fn claude_without_path_is_not_claude() {
+    fn claude_without_path_is_claude() {
         let sessions = parse_tree(
-            r#"{"ok":true,"result":{"tree":{"workspaces":[{"sessions":[{"id":"a","foreground":["claude"]}]}]}}}"#,
+            r#"{"ok":true,"result":{"tree":{"workspaces":[{"sessions":[{"id":"a","foreground":["claude","--resume","c1"]}]}]}}}"#,
+        )
+        .unwrap();
+        assert!(sessions[0].runs_claude());
+    }
+
+    #[test]
+    fn program_named_notclaude_without_path_is_not_claude() {
+        let sessions = parse_tree(
+            r#"{"ok":true,"result":{"tree":{"workspaces":[{"sessions":[{"id":"a","foreground":["notclaude"]}]}]}}}"#,
         )
         .unwrap();
         assert!(!sessions[0].runs_claude());
