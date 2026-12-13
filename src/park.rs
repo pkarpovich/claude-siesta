@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::log::{self, Action, LogLine};
 use crate::paths::Paths;
 use crate::rule::{self, Decision, Mode, RuleInput, SkipReason};
+use crate::shell::{self, PaneAfterExit};
 use crate::state::{self, ParkState};
 use crate::transcript::{self, LastAssistant};
 use crate::tree::{Session, WindowId};
@@ -36,6 +37,7 @@ pub const FOREGROUND_POLL: Poll = Poll {
 
 pub trait ProcessOps {
     fn is_claude(&self, pid: i32) -> bool;
+    fn pane_after_exit(&self, pid: i32) -> PaneAfterExit;
     fn terminate(&self, pid: i32);
 }
 
@@ -44,6 +46,10 @@ pub struct SystemProcesses;
 impl ProcessOps for SystemProcesses {
     fn is_claude(&self, pid: i32) -> bool {
         pid_is_claude(pid)
+    }
+
+    fn pane_after_exit(&self, pid: i32) -> PaneAfterExit {
+        pane_after_exit(pid)
     }
 
     fn terminate(&self, pid: i32) {
@@ -59,6 +65,24 @@ pub fn pid_is_claude(pid: i32) -> bool {
 }
 
 pub fn process_command(pid: i32) -> Option<String> {
+    process_field(pid, "comm=")
+}
+
+pub fn pane_after_exit(pid: i32) -> PaneAfterExit {
+    let Some(parent) = parent_pid(pid) else {
+        return PaneAfterExit::Closes;
+    };
+    let Some(command) = process_field(parent, "args=") else {
+        return PaneAfterExit::Closes;
+    };
+    shell::pane_after_exit(&command)
+}
+
+fn parent_pid(pid: i32) -> Option<i32> {
+    process_field(pid, "ppid=")?.parse().ok()
+}
+
+fn process_field(pid: i32, field: &str) -> Option<String> {
     if pid <= 0 {
         return None;
     }
@@ -66,7 +90,7 @@ pub fn process_command(pid: i32) -> Option<String> {
         return None;
     }
     let output = Command::new("/bin/ps")
-        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .args(["-ww", "-o", field, "-p", &pid.to_string()])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -167,28 +191,32 @@ pub fn run(env: &ParkEnv, window: &WindowId, session: &Session, mode: Mode) -> P
         ),
         None => Duration::ZERO,
     };
-    let pid_is_claude = match &entry {
+    let (pid_is_claude, pane) = match &entry {
         Some(MapEntry {
             pid: Some(pid),
             conv: _,
             profile: _,
             cwd: _,
             ts: _,
-        }) => env.processes.is_claude(*pid),
+        }) => (
+            env.processes.is_claude(*pid),
+            env.processes.pane_after_exit(*pid),
+        ),
         Some(MapEntry {
             pid: None,
             conv: _,
             profile: _,
             cwd: _,
             ts: _,
-        }) => false,
-        None => false,
+        }) => (false, PaneAfterExit::Closes),
+        None => (false, PaneAfterExit::Closes),
     };
     let decide = |session: &Session| {
         rule::decide(&RuleInput {
             session,
             entry: entry.as_ref(),
             pid_is_claude,
+            pane,
             idle,
             park_after: env.config.park_after,
             mode,
@@ -466,6 +494,7 @@ mod tests {
 
     struct FakeProcesses {
         claude: bool,
+        pane: PaneAfterExit,
         calls: Rc<RefCell<Vec<Call>>>,
     }
 
@@ -473,6 +502,7 @@ mod tests {
         fn new(claude: bool, agterm: &FakeAgterm) -> FakeProcesses {
             FakeProcesses {
                 claude,
+                pane: PaneAfterExit::Shell,
                 calls: Rc::clone(&agterm.calls),
             }
         }
@@ -481,6 +511,10 @@ mod tests {
     impl ProcessOps for FakeProcesses {
         fn is_claude(&self, _pid: i32) -> bool {
             self.claude
+        }
+
+        fn pane_after_exit(&self, _pid: i32) -> PaneAfterExit {
+            self.pane
         }
 
         fn terminate(&self, pid: i32) {
@@ -596,6 +630,25 @@ mod tests {
         let outcome = park(&paths, &agterm, &processes, &live(), Mode::Daemon);
         assert_eq!(outcome, ParkOutcome::Skipped(SkipReason::PidNotClaude));
         assert_eq!(agterm.calls(), Vec::new());
+    }
+
+    #[test]
+    fn pane_that_closes_with_claude_is_not_killed() {
+        let paths = home_with_entry("skip-pane-closes");
+        let agterm = FakeAgterm::new(vec![vec![live()]], Failing::Nothing);
+        let processes = FakeProcesses {
+            pane: PaneAfterExit::Closes,
+            ..FakeProcesses::new(true, &agterm)
+        };
+        for mode in [Mode::Daemon, Mode::Manual] {
+            let outcome = park(&paths, &agterm, &processes, &live(), mode);
+            assert_eq!(outcome, ParkOutcome::Skipped(SkipReason::PaneCloses));
+        }
+        assert_eq!(agterm.calls(), Vec::new());
+        assert!(!paths.state_file(&SessionId::new(SESSION)).exists());
+        let log = std::fs::read_to_string(paths.log_file()).unwrap();
+        assert!(log.contains(" skip "));
+        assert!(log.contains("pane-closes"));
     }
 
     #[test]
@@ -888,6 +941,28 @@ mod tests {
         terminate(pid, TEST_KILL_POLL);
         reaper.join().unwrap();
         assert!(accepted);
+    }
+
+    #[test]
+    fn parent_pid_of_a_child_is_this_process() {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let reaper = reap_in_background(child);
+        let parent = parent_pid(pid);
+        let pane = pane_after_exit(pid);
+        terminate(pid, TEST_KILL_POLL);
+        reaper.join().unwrap();
+        assert_eq!(parent, Some(std::process::id() as i32));
+        assert_eq!(pane, PaneAfterExit::Closes);
+    }
+
+    #[test]
+    fn pane_of_a_missing_process_closes() {
+        assert_eq!(pane_after_exit(0), PaneAfterExit::Closes);
+        assert_eq!(pane_after_exit(-1), PaneAfterExit::Closes);
     }
 
     #[test]

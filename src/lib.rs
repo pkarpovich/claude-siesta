@@ -11,6 +11,7 @@ pub mod placeholder;
 pub mod resume;
 pub mod rule;
 pub mod service;
+pub mod shell;
 pub mod state;
 pub mod status;
 pub mod time;

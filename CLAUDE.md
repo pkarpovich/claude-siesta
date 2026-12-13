@@ -4,7 +4,7 @@
 
 ## Pure modules decide, IO shells execute
 
-`paths`, `cli`, `config`, `ccmap`, `time`, `transcript`, `tree`, `rule` and `placeholder/view` take bytes, strings, `SystemTime` and parsed structs, and return decisions or values. They never spawn a process, read the clock or touch the filesystem beyond what they are handed; a function that reads a file does only that and hands the bytes to a pure one. That split is what makes the park rule, the idle computation and the tree parsing testable with fixtures and a fixed `now`.
+`paths`, `cli`, `config`, `ccmap`, `time`, `transcript`, `tree`, `rule`, `shell` and `placeholder/view` take bytes, strings, `SystemTime` and parsed structs, and return decisions or values. They never spawn a process, read the clock or touch the filesystem beyond what they are handed; a function that reads a file does only that and hands the bytes to a pure one. That split is what makes the park rule, the idle computation and the tree parsing testable with fixtures and a fixed `now`.
 
 `agterm`, `park`, `daemon`, `placeholder`, `resume`, `status`, `state` and `log` do the IO. `park`, `daemon` and `status` reach agterm through `&dyn AgtermOps`, and `park` reaches processes through `ProcessOps`, so a test drives the park sequence and the daemon tick with a recording fake and never signals a real pid or talks to a real agterm. `resume` and the placeholder's session-name lookup call `kill`, `ps` and `Agterm` directly and are tested against spawned children. A new agtermctl call is a new method on `AgtermOps`, implemented by `Agterm` and by the `FakeAgterm` in each of the `daemon`, `park` and `status` tests.
 
