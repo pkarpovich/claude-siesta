@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::ccmap::MapEntry;
+use crate::shell::PaneAfterExit;
 use crate::tree::{AgentStatus, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub enum SkipReason {
     Split,
     NotMapped,
     PidNotClaude,
+    PaneCloses,
     AgentWorking,
     Flagged,
     Selected,
@@ -28,6 +30,7 @@ impl SkipReason {
             SkipReason::Split => "split",
             SkipReason::NotMapped => "not-mapped",
             SkipReason::PidNotClaude => "pid-not-claude",
+            SkipReason::PaneCloses => "pane-closes",
             SkipReason::AgentWorking => "agent-working",
             SkipReason::Flagged => "flagged",
             SkipReason::Selected => "selected",
@@ -47,6 +50,7 @@ pub struct RuleInput<'a> {
     pub session: &'a Session,
     pub entry: Option<&'a MapEntry>,
     pub pid_is_claude: bool,
+    pub pane: PaneAfterExit,
     pub idle: Duration,
     pub park_after: Duration,
     pub mode: Mode,
@@ -57,6 +61,7 @@ pub fn decide(input: &RuleInput) -> Decision {
         session,
         entry,
         pid_is_claude,
+        pane,
         idle,
         park_after,
         mode,
@@ -75,6 +80,10 @@ pub fn decide(input: &RuleInput) -> Decision {
     };
     if !pid_is_claude {
         return Decision::Skip(SkipReason::PidNotClaude);
+    }
+    match pane {
+        PaneAfterExit::Shell => {}
+        PaneAfterExit::Closes => return Decision::Skip(SkipReason::PaneCloses),
     }
     match session.status {
         AgentStatus::Active => return Decision::Skip(SkipReason::AgentWorking),
@@ -132,6 +141,7 @@ mod tests {
         split: bool,
         mapping: Mapping,
         pid_is_claude: bool,
+        pane: PaneAfterExit,
         status: AgentStatus,
         flagged: bool,
         selected: bool,
@@ -146,6 +156,7 @@ mod tests {
         split: false,
         mapping: Mapping::WithPid,
         pid_is_claude: true,
+        pane: PaneAfterExit::Shell,
         status: AgentStatus::Completed,
         flagged: false,
         selected: false,
@@ -253,6 +264,34 @@ mod tests {
                 ..PARKABLE
             },
             Row {
+                name: "pane closes with claude",
+                pane: PaneAfterExit::Closes,
+                expected: Decision::Skip(SkipReason::PaneCloses),
+                ..PARKABLE
+            },
+            Row {
+                name: "manual refuses pane that closes with claude",
+                pane: PaneAfterExit::Closes,
+                mode: Mode::Manual,
+                expected: Decision::Skip(SkipReason::PaneCloses),
+                ..PARKABLE
+            },
+            Row {
+                name: "pid not claude wins over pane closes",
+                pid_is_claude: false,
+                pane: PaneAfterExit::Closes,
+                expected: Decision::Skip(SkipReason::PidNotClaude),
+                ..PARKABLE
+            },
+            Row {
+                name: "pane closes wins over agent working and flagged",
+                pane: PaneAfterExit::Closes,
+                status: AgentStatus::Active,
+                flagged: true,
+                expected: Decision::Skip(SkipReason::PaneCloses),
+                ..PARKABLE
+            },
+            Row {
                 name: "agent working",
                 status: AgentStatus::Active,
                 expected: Decision::Skip(SkipReason::AgentWorking),
@@ -337,6 +376,7 @@ mod tests {
                 split: true,
                 mapping: Mapping::Missing,
                 pid_is_claude: false,
+                pane: PaneAfterExit::Closes,
                 status: AgentStatus::Active,
                 flagged: true,
                 selected: true,
@@ -362,6 +402,7 @@ mod tests {
                 name,
                 mapping,
                 pid_is_claude,
+                pane,
                 idle,
                 mode,
                 expected,
@@ -373,6 +414,7 @@ mod tests {
                 session: &session,
                 entry: entry.as_ref(),
                 pid_is_claude,
+                pane,
                 idle,
                 park_after: PARK_AFTER,
                 mode,

@@ -337,6 +337,10 @@ mod tests {
             true
         }
 
+        fn pane_after_exit(&self, _pid: i32) -> crate::shell::PaneAfterExit {
+            crate::shell::PaneAfterExit::Shell
+        }
+
         fn terminate(&self, pid: i32) {
             self.terminated.borrow_mut().push(pid);
         }
