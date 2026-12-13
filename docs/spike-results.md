@@ -28,5 +28,6 @@ The release build of the spike idling in its event loop: `ps -o rss=` = 2944 KB 
 None of the four behaviours failed, so the placeholder design stands as written. Notes to carry forward:
 
 - A resumed claude reports an absolute argv[0] even when exec'd by bare name, so `rule` check 1 (`foreground[0]` ends with `/claude`) matches a claude started by the placeholder. That comes from claude itself, not from `exec`: a bare-name `bash` kept `bash`.
+- Measured again 2026-12-13 on agterm 0.46.1 with Claude Code 2.1.346: claude now keeps argv[0] as it was exec'd, so `foreground[0]` is the bare `claude`. `rule` check 1 accepts `foreground[0]` equal to `claude` or ending with `/claude`.
 - The restore order used by the spike (`DisableMouseCapture`, `LeaveAlternateScreen`, `disable_raw_mode`, then `exec`) leaves the terminal clean. Keep that order in the placeholder guard.
 - A fresh `claude` in an untrusted folder shows the trust dialog first. That does not affect `--resume` of an existing conversation.
