@@ -34,9 +34,13 @@ pub fn list_context(names: &[String]) -> Option<String> {
     if names.is_empty() {
         return None;
     }
+    let mut quoted = Vec::new();
+    for name in names {
+        quoted.push(Value::String(name.clone()).to_string());
+    }
     let context = format!(
         "claude-siesta parked these sessions to save memory, so ListAgents does not show them. A SendMessage to one of these names wakes it first, which takes a few seconds: {}",
-        names.join(", ")
+        quoted.join(", ")
     );
     let output = json!({
         "hookSpecificOutput": {
@@ -98,8 +102,24 @@ mod tests {
         let output = &output["hookSpecificOutput"];
         assert_eq!(output["hookEventName"], "PostToolUse");
         let context = output["additionalContext"].as_str().unwrap();
-        assert!(context.ends_with(": glitch-dev, Промпты"), "{context}");
+        assert!(
+            context.ends_with(r#": "glitch-dev", "Промпты""#),
+            "{context}"
+        );
         assert!(context.contains("SendMessage"), "{context}");
+    }
+
+    #[test]
+    fn list_context_keeps_a_name_with_a_comma_whole() {
+        let output = list_context(&["Teams web, audio".to_string(), "esp32".to_string()]).unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        let context = output["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            context.ends_with(r#": "Teams web, audio", "esp32""#),
+            "{context}"
+        );
     }
 
     #[test]
