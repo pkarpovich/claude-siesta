@@ -19,6 +19,8 @@ pub enum Action {
     Cleanup,
     TickFailed,
     Retire,
+    Wake,
+    WakeFailed,
 }
 
 impl Action {
@@ -31,6 +33,8 @@ impl Action {
             Action::Cleanup => "cleanup",
             Action::TickFailed => "tick-failed",
             Action::Retire => "retire",
+            Action::Wake => "wake",
+            Action::WakeFailed => "wake-failed",
         }
     }
 }

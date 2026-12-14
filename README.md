@@ -26,7 +26,23 @@ There is deliberately no sidebar marker: the daemon never sets a status, color, 
 
 In the placeholder pane, press **Enter** or **Space**, or click anywhere in the pane. `q` or `Esc` leaves the placeholder for a plain fish prompt without resuming; the session stays parked (its state file and restore line are kept, the placeholder pid is cleared), and running `claude-siesta` in the pane brings the placeholder back. Outside an agterm session, or in a session with no cc-map entry, the placeholder prints why and exits 1.
 
-From any other shell, `claude-siesta resume <id|prefix>` sends SIGUSR1 to that session's placeholder, which resumes the same way.
+From any other shell, `claude-siesta resume <id|prefix>` sends SIGUSR1 to that session's placeholder, which resumes the same way. `claude-siesta resume --wait <id|prefix>` then waits until the resumed claude can take a message from another session: Claude Code has registered it under its own name in `~/.claude/sessions/<pid>.json` (a resumed session is first registered under a temporary derived name such as `claude-siesta-69`) and its messaging socket accepts a connection. It exits 0 when that holds, 124 after 20 s without it, and 1 when the resume itself fails or the process exits.
+
+## Waking a parked session from another agent
+
+A parked session has no claude, so `ListAgents` does not show it and a `SendMessage` to its name fails. Two Claude Code hooks hide that from other agents:
+
+- `claude-siesta hook send` (PreToolUse on `SendMessage`) reads the hook input, takes `tool_input.to` and, when no live session has that name and exactly one parked session does, resumes it and waits as `resume --wait` does, so the message is delivered. A parked session's name is the one Claude Code shows other sessions, read from its transcript: the last `agent-name` or `custom-title` record, else the last `ai-title`. A live or unknown name returns at once. The hook always exits 0 and prints nothing, so it never blocks the call.
+- `claude-siesta hook list` (PostToolUse on `ListAgents`) adds the names of the parked sessions to the agent's context, saying that a `SendMessage` wakes them. Names shared with a live session or with another parked session are left out, since a message to them would not wake one session.
+
+Add them to `~/.claude/settings.json`, and to `~/.claude-work/settings.json` for the `work` profile:
+
+```json
+"hooks": {
+  "PreToolUse": [{"matcher": "SendMessage", "hooks": [{"type": "command", "command": "/opt/homebrew/bin/claude-siesta hook send", "timeout": 30}]}],
+  "PostToolUse": [{"matcher": "ListAgents", "hooks": [{"type": "command", "command": "/opt/homebrew/bin/claude-siesta hook list", "timeout": 10}]}]
+}
+```
 
 ## Commands
 
@@ -35,6 +51,10 @@ claude-siesta                      the placeholder (run inside an agterm pane)
 claude-siesta daemon               the poll loop (what launchd runs)
 claude-siesta park <id|prefix>     park one session now
 claude-siesta resume <id|prefix>   resume one parked session from another shell
+claude-siesta resume --wait <id|prefix>
+                                   resume it and wait until other sessions can message it
+claude-siesta hook send            Claude Code PreToolUse hook for SendMessage: wake the parked target
+claude-siesta hook list            Claude Code PostToolUse hook for ListAgents: name the parked sessions
 claude-siesta status               one row per mapped session: name, conv, idle, state, last log action
 claude-siesta install              write and load the launchd agent for this binary
 claude-siesta uninstall            unload the agent and remove its plist
@@ -67,6 +87,7 @@ Read:
 - `$HOME/.local/state/agterm/cc-map/<SESSION-ID>`: one JSON file per agterm session with the conversation id, profile, cwd, last-write time and claude pid. claude-siesta only reads these, never writes or deletes them.
 - `$HOME/.claude/projects/*/<conv>.jsonl` (profile `personal`) and `$HOME/.claude-work/projects/*/<conv>.jsonl` (profile `work`): the transcripts, of which only the last 400 KiB is read.
 - `$HOME/.config/claude-siesta/config.toml`.
+- `$HOME/.claude/sessions/<pid>.json` and `$HOME/.claude-work/sessions/<pid>.json`: Claude Code's registry of live sessions (pid, conversation, name, name source, messaging socket), read by `resume --wait` and the hooks.
 - agterm itself, through `/Applications/agterm.app/Contents/MacOS/agtermctl` (`window list`, `tree`, `session restore`, `session type`).
 
 Written:
@@ -74,7 +95,7 @@ Written:
 - `$HOME/.local/state/claude-siesta/<SESSION-ID>.json`: one state file per parked session (session, conv, profile, when it was parked, when claude last answered, the placeholder's pid). The placeholder deletes it on resume; the daemon deletes the files of sessions that are in no open agterm window, so a parked session in a closed window loses its file (Enter in its pane still resumes it, `claude-siesta resume` from another shell no longer finds it).
 - `$HOME/.local/state/claude-siesta/<SESSION-ID>.resumed`: the unix time the placeholder last resumed the session, written right before the `exec`. Idle is never measured from before it. The daemon deletes it with the state files of sessions that are in no open agterm window.
 - `$HOME/.local/state/claude-siesta/park.lock`: an empty file locked with `flock` from the recheck before the kill through the typed placeholder, and around the daemon's state-file cleanup, so a manual `park` and a daemon tick never park the same session twice or delete each other's state.
-- `$HOME/.local/state/claude-siesta/claude-siesta.log`: one line per decision (time, action, session, conv, idle minutes, reason). The actions are `start`, `park`, `skip`, `park-failed`, `cleanup`, `tick-failed` and `retire` (the daemon's binary was replaced, launchd starts the new one); `skip` is logged only for sessions running claude, with one of the reasons `not-claude`, `not-mapped`, `pid-not-claude`, `pane-closes`, `agent-working`, `flagged`, `selected` or `not-idle-enough`. It never contains transcript text or paths, and it is not rotated.
+- `$HOME/.local/state/claude-siesta/claude-siesta.log`: one line per decision (time, action, session, conv, idle minutes, reason). The actions are `start`, `park`, `skip`, `park-failed`, `cleanup`, `tick-failed`, `retire` (the daemon's binary was replaced, launchd starts the new one), `wake` and `wake-failed` (`resume --wait` or `hook send` resumed a session; a failure carries one of the reasons `no-state`, `no-placeholder`, `placeholder-not-running`, `not-placeholder`, `signal-failed`, `exited` or `timeout`); `skip` is logged only for sessions running claude, with one of the reasons `not-claude`, `not-mapped`, `pid-not-claude`, `pane-closes`, `agent-working`, `flagged`, `selected` or `not-idle-enough`. It never contains transcript text or paths, and it is not rotated.
 - `$HOME/Library/Logs/claude-siesta/claude-siesta.log` and `claude-siesta.err.log`: the daemon's stdout and stderr, written by launchd.
 - `$HOME/Library/LaunchAgents/dev.pkarpovich.claude-siesta.plist`: the agent `claude-siesta install` writes.
 

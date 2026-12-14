@@ -11,6 +11,7 @@ use crate::paths::Paths;
 use crate::time::parse_rfc3339;
 
 const TAIL_BYTES: u64 = 400 * 1024;
+const TITLE_LINE_LIMIT: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastAssistant {
@@ -30,6 +31,16 @@ struct Record {
     kind: Option<String>,
     timestamp: Option<String>,
     message: Option<Message>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TitleRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    agent_name: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +112,51 @@ fn content_text(content: Value) -> String {
         parts.push(text.to_string());
     }
     parts.join("\n\n")
+}
+
+/// The name Claude Code shows other sessions: the last name given with `-n` or `/rename`
+/// (recorded as `agent-name` and `custom-title`), else the last generated `ai-title`.
+pub fn session_name(bytes: &[u8], start: TailStart) -> Option<String> {
+    let mut lines = bytes.split(|byte| *byte == b'\n');
+    match start {
+        TailStart::FileStart => {}
+        TailStart::MidFile => {
+            lines.next();
+        }
+    }
+    let mut given = None;
+    let mut generated = None;
+    for line in lines {
+        if line.len() > TITLE_LINE_LIMIT {
+            continue;
+        }
+        let Ok(TitleRecord {
+            kind,
+            agent_name,
+            custom_title,
+            ai_title,
+        }) = serde_json::from_slice(line)
+        else {
+            continue;
+        };
+        let title = match kind.as_deref() {
+            Some("agent-name") => agent_name,
+            Some("custom-title") => custom_title,
+            Some("ai-title") => ai_title,
+            Some(_) | None => None,
+        };
+        let Some(title) = title else {
+            continue;
+        };
+        if title.trim().is_empty() {
+            continue;
+        }
+        match kind.as_deref() {
+            Some("ai-title") => generated = Some(title),
+            Some(_) | None => given = Some(title),
+        }
+    }
+    given.or(generated)
 }
 
 pub fn find_transcript(paths: &Paths, profile: Profile, conv: &ConvId) -> Option<PathBuf> {
@@ -208,6 +264,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    const AGENT_NAME: &str = r#"{"type":"agent-name","agentName":"glitch-dev","sessionId":"c0acdbe6-d414-4622-a394-ee560f5b2646"}"#;
+    const CUSTOM_TITLE: &str = r#"{"type":"custom-title","customTitle":"glitch-dev","sessionId":"c0acdbe6-d414-4622-a394-ee560f5b2646"}"#;
+    const AI_TITLE: &str = r#"{"type":"ai-title","aiTitle":"Онбординг по тикету Y137","sessionId":"c0acdbe6-d414-4622-a394-ee560f5b2646"}"#;
+
+    #[test]
+    fn given_name_wins_over_generated_title() {
+        let bytes = lines(&[CUSTOM_TITLE, AI_TITLE, AGENT_NAME, USER, AI_TITLE]);
+        assert_eq!(
+            session_name(&bytes, TailStart::FileStart),
+            Some("glitch-dev".to_string())
+        );
+    }
+
+    #[test]
+    fn generated_title_without_given_name() {
+        let bytes = lines(&[USER, AI_TITLE, ASSISTANT_STRING]);
+        assert_eq!(
+            session_name(&bytes, TailStart::FileStart),
+            Some("Онбординг по тикету Y137".to_string())
+        );
+    }
+
+    #[test]
+    fn last_given_name_wins_after_rename() {
+        let renamed = AGENT_NAME.replace("glitch-dev", "glitch-dev-calm-otter");
+        let bytes = lines(&[AGENT_NAME, CUSTOM_TITLE, &renamed]);
+        assert_eq!(
+            session_name(&bytes, TailStart::FileStart),
+            Some("glitch-dev-calm-otter".to_string())
+        );
+    }
+
+    #[test]
+    fn no_title_records() {
+        assert_eq!(
+            session_name(&lines(&[USER, ASSISTANT_STRING]), TailStart::FileStart),
+            None
+        );
+        assert_eq!(session_name(b"", TailStart::FileStart), None);
+        let empty = AI_TITLE.replace("Онбординг по тикету Y137", " ");
+        assert_eq!(session_name(&lines(&[&empty]), TailStart::FileStart), None);
+    }
+
+    #[test]
+    fn title_in_partial_first_line_is_dropped_mid_file() {
+        let bytes = lines(&[AGENT_NAME, AI_TITLE]);
+        assert_eq!(
+            session_name(&bytes, TailStart::MidFile),
+            Some("Онбординг по тикету Y137".to_string())
+        );
+    }
+
+    #[test]
+    fn long_line_is_not_read_as_a_title() {
+        let padded = AGENT_NAME.replace(
+            r#""sessionId""#,
+            &format!(r#""pad":"{}","sessionId""#, "x".repeat(TITLE_LINE_LIMIT)),
+        );
+        let bytes = lines(&[AI_TITLE, &padded]);
+        assert_eq!(
+            session_name(&bytes, TailStart::FileStart),
+            Some("Онбординг по тикету Y137".to_string())
+        );
     }
 
     #[test]

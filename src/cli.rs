@@ -1,6 +1,6 @@
 use std::fmt;
 
-pub const USAGE: &str = "usage: claude-siesta [daemon | park <id|prefix> | resume <id|prefix> | status | install | uninstall]";
+pub const USAGE: &str = "usage: claude-siesta [daemon | park <id|prefix> | resume [--wait] <id|prefix> | status | hook send|list | install | uninstall]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionQuery(pub String);
@@ -10,10 +10,23 @@ pub enum Command {
     Placeholder,
     Daemon,
     Park(SessionQuery),
-    Resume(SessionQuery),
+    Resume(SessionQuery, Wait),
     Status,
+    Hook(HookEvent),
     Install,
     Uninstall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Signal,
+    UntilReachable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    Send,
+    List,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +34,7 @@ pub enum UsageError {
     UnknownSubcommand(String),
     MissingArgument(&'static str),
     UnexpectedArgument(String),
+    HookEvent,
 }
 
 impl fmt::Display for UsageError {
@@ -31,6 +45,7 @@ impl fmt::Display for UsageError {
                 write!(f, "{subcommand}: missing <id|prefix>")
             }
             UsageError::UnexpectedArgument(arg) => write!(f, "unexpected argument: {arg}"),
+            UsageError::HookEvent => write!(f, "hook: expected send or list"),
         }
     }
 }
@@ -50,8 +65,23 @@ pub fn parse_args(args: &[String]) -> Result<Command, UsageError> {
             no_more(rest, Command::Park(query))
         }
         "resume" => {
+            let (wait, rest) = match rest.split_first() {
+                Some((flag, rest)) if flag == "--wait" => (Wait::UntilReachable, rest),
+                Some(_) | None => (Wait::Signal, rest),
+            };
             let (query, rest) = query_argument("resume", rest)?;
-            no_more(rest, Command::Resume(query))
+            no_more(rest, Command::Resume(query, wait))
+        }
+        "hook" => {
+            let Some((event, rest)) = rest.split_first() else {
+                return Err(UsageError::HookEvent);
+            };
+            let event = match event.as_str() {
+                "send" => HookEvent::Send,
+                "list" => HookEvent::List,
+                _ => return Err(UsageError::HookEvent),
+            };
+            no_more(rest, Command::Hook(event))
         }
         other => Err(UsageError::UnknownSubcommand(other.to_string())),
     }
@@ -126,7 +156,50 @@ mod tests {
     fn resume_with_id() {
         assert_eq!(
             parse_args(&args(&["resume", "7320056A-1111"])),
-            Ok(Command::Resume(SessionQuery("7320056A-1111".to_string())))
+            Ok(Command::Resume(
+                SessionQuery("7320056A-1111".to_string()),
+                Wait::Signal
+            ))
+        );
+    }
+
+    #[test]
+    fn resume_and_wait() {
+        assert_eq!(
+            parse_args(&args(&["resume", "--wait", "7320"])),
+            Ok(Command::Resume(
+                SessionQuery("7320".to_string()),
+                Wait::UntilReachable
+            ))
+        );
+        assert_eq!(
+            parse_args(&args(&["resume", "--wait"])),
+            Err(UsageError::MissingArgument("resume"))
+        );
+        assert_eq!(
+            parse_args(&args(&["resume", "7320", "--wait"])),
+            Err(UsageError::UnexpectedArgument("--wait".to_string()))
+        );
+    }
+
+    #[test]
+    fn hook_events() {
+        assert_eq!(
+            parse_args(&args(&["hook", "send"])),
+            Ok(Command::Hook(HookEvent::Send))
+        );
+        assert_eq!(
+            parse_args(&args(&["hook", "list"])),
+            Ok(Command::Hook(HookEvent::List))
+        );
+        assert_eq!(parse_args(&args(&["hook"])), Err(UsageError::HookEvent));
+        assert_eq!(
+            parse_args(&args(&["hook", "stop"])),
+            Err(UsageError::HookEvent)
+        );
+        assert_eq!(
+            parse_args(&args(&["hook", "send", "extra"])),
+            Err(UsageError::UnexpectedArgument("extra".to_string()))
         );
     }
 
