@@ -2,7 +2,9 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use claude_siesta::agterm::{Agterm, AgtermOps};
-use claude_siesta::cli::{self, Command, SessionQuery};
+use std::io::Read;
+
+use claude_siesta::cli::{self, Command, HookEvent, SessionQuery, Wait};
 use claude_siesta::config::Config;
 use claude_siesta::daemon;
 use claude_siesta::park::{self, FOREGROUND_POLL, ParkEnv, ParkOutcome, SystemProcesses};
@@ -12,6 +14,7 @@ use claude_siesta::resume;
 use claude_siesta::rule::Mode;
 use claude_siesta::service::{self, Installed};
 use claude_siesta::status;
+use claude_siesta::wake::{self, WAKE_WAIT, WakeError};
 
 fn main() -> ExitCode {
     let mut args = Vec::new();
@@ -30,8 +33,9 @@ fn main() -> ExitCode {
         Command::Placeholder => run_placeholder(),
         Command::Daemon => run_daemon(),
         Command::Park(query) => park_now(query),
-        Command::Resume(query) => resume_now(query),
+        Command::Resume(query, wait) => resume_now(query, wait),
         Command::Status => show_status(),
+        Command::Hook(event) => run_hook(event),
         Command::Install => install_service(),
         Command::Uninstall => uninstall_service(),
     }
@@ -113,7 +117,7 @@ fn park_now(query: SessionQuery) -> ExitCode {
     }
 }
 
-fn resume_now(query: SessionQuery) -> ExitCode {
+fn resume_now(query: SessionQuery, wait: Wait) -> ExitCode {
     let Some(paths) = Paths::from_env() else {
         eprintln!("claude-siesta: HOME is not set");
         return ExitCode::from(1);
@@ -126,16 +130,52 @@ fn resume_now(query: SessionQuery) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match resume::signal_placeholder(&paths, &session.id) {
-        Ok(pid) => {
-            println!("resumed {} (placeholder pid {pid})", session.id.as_str());
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("claude-siesta: {error}");
-            ExitCode::from(1)
+    match wait {
+        Wait::Signal => match resume::signal_placeholder(&paths, &session.id) {
+            Ok(pid) => {
+                println!("resumed {} (placeholder pid {pid})", session.id.as_str());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("claude-siesta: {error}");
+                ExitCode::from(1)
+            }
+        },
+        Wait::UntilReachable => match wake::resume_and_wait(&paths, &session.id, WAKE_WAIT) {
+            Ok(pid) => {
+                println!("resumed {} (pid {pid}), reachable", session.id.as_str());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("claude-siesta: {error}");
+                let code = match error {
+                    WakeError::Timeout(_) => 124,
+                    WakeError::Resume(_) => 1,
+                    WakeError::Exited(_) => 1,
+                };
+                ExitCode::from(code)
+            }
+        },
+    }
+}
+
+fn run_hook(event: HookEvent) -> ExitCode {
+    let mut input = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("claude-siesta: cannot read hook input: {error}");
+    }
+    let Some(paths) = Paths::from_env() else {
+        return ExitCode::SUCCESS;
+    };
+    match event {
+        HookEvent::Send => wake::hook_send(&paths, &input, WAKE_WAIT),
+        HookEvent::List => {
+            if let Some(output) = wake::hook_list(&paths) {
+                println!("{output}");
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
 fn show_status() -> ExitCode {

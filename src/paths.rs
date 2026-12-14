@@ -35,6 +35,10 @@ impl Paths {
         }
     }
 
+    pub fn claude_sessions_dir(&self, profile: Profile) -> PathBuf {
+        self.transcript_root(profile).join("sessions")
+    }
+
     pub fn state_dir(&self) -> PathBuf {
         self.home.join(".local/state/claude-siesta")
     }
@@ -77,6 +81,8 @@ mod tests {
         all.push(paths.cc_map_dir());
         all.push(paths.transcript_root(Profile::Personal));
         all.push(paths.transcript_root(Profile::Work));
+        all.push(paths.claude_sessions_dir(Profile::Personal));
+        all.push(paths.claude_sessions_dir(Profile::Work));
         all.push(paths.state_dir());
         all.push(paths.state_file(&session));
         all.push(paths.resumed_file(&session));
