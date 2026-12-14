@@ -717,7 +717,10 @@ sleep 30"#;
             None,
         );
         let output = hook_list(&paths).unwrap();
-        assert!(output.contains(": glitch-dev, Промпты\""), "{output}");
+        assert!(
+            output.contains(r#": \"glitch-dev\", \"Промпты\"""#),
+            "{output}"
+        );
     }
 
     #[test]
